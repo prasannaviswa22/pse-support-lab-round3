@@ -1,0 +1,19 @@
+=== DATE FORMAT VALIDATION ===
+   105	
+   106		if trn := r.Get(sheet.ColSellerTRN); trn != "" && !trnPattern.MatchString(trn) {
+   107			add("AE-BR-02", sheet.ColSellerTRN, "Seller TRN must be 15 digits, start with 1 and end with 03.")
+   108		}
+   109		if trn := r.Get(sheet.ColBuyerTRN); trn != "" && !trnPattern.MatchString(trn) {
+   110			add("AE-BR-03", sheet.ColBuyerTRN, "Buyer TRN must be 15 digits, start with 1 and end with 03.")
+   111		}
+   112	
+   113		for _, col := range []string{sheet.ColIssueDate, sheet.ColDueDate} {
+   114			if val := r.Get(col); val != "" {
+   115				if _, ok := sheet.ParseDate(val); !ok {
+   116					add("AE-BR-04", col, fmt.Sprintf("[%s] must be a date in YYYY-MM-DD format (got '%s').", col, val))
+   117				}
+   118			}
+   119		}
+   120	
+   121		if cur := r.Get(sheet.ColCurrency); cur != "" && cur != "AED" {
+   122			add("AE-BR-05", sheet.ColCurrency, "Invoice currency code must be AED.")

@@ -1,0 +1,49 @@
+=== ASP RATE LIMIT CONFIGURATION AND RESPONSE ===
+    35		// Fair-use policy per sender: bursts of up to 8 documents, then 2 per second.
+    36		senderBurst      = 8
+    37		senderRatePerSec = 2.0
+    38	
+    39		// Typical SMP lookup round trip.
+    40		lookupLatency = 200 * time.Millisecond
+   268	func (s *server) submit(w http.ResponseWriter, r *http.Request) {
+   269		sender := r.Header.Get("X-Sender-Id")
+   270		if sender == "" {
+   271			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "missing X-Sender-Id header"})
+   272			return
+   273		}
+   274		if ok, wait := s.limiter.allow(sender, time.Now()); !ok {
+   275			retryAfter := int(math.Ceil(wait.Seconds()))
+   276			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+   277			s.log.Warn("rate limit exceeded", "sender", sender, "retry_after_s", retryAfter)
+   278			documentsTotal.WithLabelValues("throttled").Inc()
+   279			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+   280				"error":   "rate_limited",
+   281				"message": fmt.Sprintf("Too many documents from sender %s. Retry after %ds.", sender, retryAfter),
+   282			})
+   283			return
+   284		}
+
+=== PORTAL ASP RESPONSE HANDLING ===
+   133		switch resp.StatusCode {
+   134		case http.StatusOK:
+   135			metrics.Submissions.WithLabelValues("accepted").Inc()
+   136			if err := s.store.MarkAccepted(ctx, id, reply.MessageID, resp.Body); err != nil {
+   137				s.log.Error("update status", "invoice_id", id, "error", err)
+   138			}
+   139		case http.StatusUnprocessableEntity:
+   140			metrics.Submissions.WithLabelValues("rejected").Inc()
+   141			detail := "Rejected by ASP"
+   142			if len(reply.Errors) > 0 {
+   143				detail = fmt.Sprintf("Rejected by ASP: %s %s", reply.Errors[0].Rule, reply.Errors[0].Message)
+   144			}
+   145			errs := make([]map[string]any, 0, len(reply.Errors))
+   146			for _, e := range reply.Errors {
+   147				errs = append(errs, map[string]any{"rule": e.Rule, "field": "", "message": e.Message, "row": 0})
+   148			}
+   149			if err := s.store.MarkRejected(ctx, id, "asp", errs, resp.Body, detail); err != nil {
+   150				s.log.Error("update status", "invoice_id", id, "error", err)
+   151			}
+   152		case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+   153			metrics.Submissions.WithLabelValues("failed").Inc()
+   154			_ = s.store.SetStatus(ctx, id, store.StatusFailed, fmt.Sprintf("ASP returned HTTP %d", resp.StatusCode))
+   155		}

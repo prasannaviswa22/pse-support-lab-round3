@@ -1,0 +1,26 @@
+          seller_name           |  status   | invoice_count 
+--------------------------------+-----------+---------------
+ Al Sabah Fuel & Lubricants LLC | Accepted  |             7
+ Al Sabah Fuel & Lubricants LLC | Rejected  |             3
+ Date Palm Trading LLC          | Accepted  |           157
+ Date Palm Trading LLC          | Parsed    |            12
+ Date Palm Trading LLC          | Submitted |           179
+ Date Palm Trading LLC          | Validated |            12
+ Falcon Builders Supply LLC     | Accepted  |            16
+ Harbour View Hospitality LLC   | Accepted  |           151
+ Harbour View Hospitality LLC   | Parsed    |             8
+ Harbour View Hospitality LLC   | Submitted |           179
+ Harbour View Hospitality LLC   | Validated |            10
+ Palm Coast Electronics LLC     | Accepted  |           157
+ Palm Coast Electronics LLC     | Parsed    |            13
+ Palm Coast Electronics LLC     | Submitted |           178
+ Palm Coast Electronics LLC     | Validated |            11
+ Sidr Tree Café LLC             | Rejected  |             4
+ Zahra Medical Supplies FZE     | Accepted  |            20
+ Zahra Medical Supplies FZE     | Submitted |            32
+ Zayed Port Logistics LLC       | Accepted  |           155
+ Zayed Port Logistics LLC       | Parsed    |            14
+ Zayed Port Logistics LLC       | Submitted |           181
+ Zayed Port Logistics LLC       | Validated |            10
+(22 rows)
+

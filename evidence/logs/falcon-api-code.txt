@@ -1,0 +1,59 @@
+=== UPLOAD API ===
+   121	func (s *Server) createImport(w http.ResponseWriter, r *http.Request) {
+   122		r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+   123		if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+   124			writeError(w, http.StatusBadRequest, "expected a multipart form with 'file' and 'seller_id' (max 20 MB)")
+   125			return
+   126		}
+   127		sellerID, err := strconv.ParseInt(r.FormValue("seller_id"), 10, 64)
+   128		if err != nil {
+   129			writeError(w, http.StatusBadRequest, "seller_id is required")
+   130			return
+   131		}
+   132		seller, err := s.store.Seller(r.Context(), sellerID)
+   133		if errors.Is(err, store.ErrNotFound) {
+   134			writeError(w, http.StatusBadRequest, "unknown seller_id")
+   135			return
+   136		}
+   137		if err != nil {
+   138			s.internalError(w, r, err)
+   139			return
+   140		}
+   141		file, header, err := r.FormFile("file")
+   142		if err != nil {
+   143			writeError(w, http.StatusBadRequest, "file is required")
+   144			return
+   145		}
+   146		defer file.Close()
+   147		if !strings.EqualFold(filepath.Ext(header.Filename), ".xlsx") {
+   148			writeError(w, http.StatusBadRequest, "only .xlsx files are supported")
+   149			return
+   150		}
+   151		data, err := io.ReadAll(file)
+   152		if err != nil {
+   153			writeError(w, http.StatusBadRequest, "could not read the uploaded file")
+   154			return
+   155		}
+   156	
+   157		imp, err := s.importer.Import(seller, filepath.Base(header.Filename), data)
+   158		if err != nil {
+   159			s.internalError(w, r, err)
+   160			return
+   161		}
+   162		writeJSON(w, http.StatusCreated, imp)
+
+=== RETRY API ===
+   221	func (s *Server) retryImport(w http.ResponseWriter, r *http.Request) {
+   222		id := r.PathValue("id")
+   223		if !validID(id) {
+   224			writeError(w, http.StatusNotFound, "import not found")
+   225			return
+   226		}
+   227		ids, err := s.store.Retryable(r.Context(), id)
+   228		if err != nil {
+   229			s.internalError(w, r, err)
+   230			return
+   231		}
+   232		s.submitter.Enqueue(ids...)
+   233		s.log.Info("retry requested", "import_id", id, "requeued", len(ids))
+   234		writeJSON(w, http.StatusOK, map[string]int{"requeued": len(ids)})

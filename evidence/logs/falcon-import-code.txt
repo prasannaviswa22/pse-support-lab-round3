@@ -1,0 +1,112 @@
+=== IMPORT PROCESSING LIFECYCLE ===
+    37	func (im *Importer) Import(seller store.Seller, filename string, data []byte) (store.Import, error) {
+    38		ctx, cancel := context.WithTimeout(context.Background(), processingBudget)
+    39		defer cancel()
+    40	
+    41		start := time.Now()
+    42		id := uuid.NewString()
+    43		log := im.log.With("import_id", id, "seller_id", seller.ID, "filename", filename)
+    44	
+    45		if err := im.store.CreateImport(ctx, id, seller.ID, filename); err != nil {
+    46			return store.Import{}, err
+    47		}
+    48		log.Info("import received", "bytes", len(data))
+    49		if err := im.store.SetImportStatus(ctx, id, store.ImportProcessing); err != nil {
+    50			return store.Import{}, err
+    51		}
+    52	
+    53		wb, err := sheet.Read(data)
+    54		if err != nil {
+    55			log.Warn("import failed", "error", err)
+    56			metrics.ImportsTotal.WithLabelValues("failed").Inc()
+    57			if err := im.store.FinishImport(ctx, id, store.ImportFailed, err.Error(), time.Since(start)); err != nil {
+    58				return store.Import{}, err
+    59			}
+    60			return im.store.GetImport(ctx, id)
+    61		}
+    62	
+    63		groups := sheet.GroupByInvoice(wb.Rows)
+    64		invoices := make([]*pint.Invoice, len(groups))
+    65		records := make([]store.NewInvoice, len(groups))
+    66		for i, g := range groups {
+    67			inv := pint.Map(g)
+    68			payload, err := json.Marshal(inv)
+    69			if err != nil {
+    70				return store.Import{}, err
+    71			}
+    72			invoices[i] = inv
+    73			records[i] = store.NewInvoice{
+    74				ID:            uuid.NewString(),
+    75				ImportID:      id,
+    76				SellerID:      seller.ID,
+    77				InvoiceNumber: g.InvoiceNumber,
+    78				BuyerName:     inv.Buyer.Name,
+    79				IssueDate:     inv.IssueDate,
+    80				Currency:      inv.Currency,
+    81				TotalExclVAT:  inv.Totals.TaxExclusiveAmount,
+    82				TotalVAT:      inv.Totals.TaxAmount,
+    83				TotalInclVAT:  inv.Totals.TaxInclusiveAmount,
+    84				Payload:       payload,
+    85			}
+    86		}
+    87		if err := im.store.InsertInvoices(ctx, records); err != nil {
+    88			return store.Import{}, err
+    89		}
+    90		if err := im.store.SetImportCounts(ctx, id, len(wb.Rows), len(groups)); err != nil {
+    91			return store.Import{}, err
+    92		}
+    93		metrics.ImportRows.Add(float64(len(wb.Rows)))
+    94		metrics.InvoicesParsed.Add(float64(len(groups)))
+    95		im.sources.Put(id, &Source{Filename: filename, Raw: data, Workbook: wb, Invoices: invoices})
+    96		log.Info("import parsed", "rows", len(wb.Rows), "invoices", len(groups))
+    97	
+    98		ready := make([]string, 0, len(groups))
+    99		rejected := 0
+   100		for i, g := range groups {
+   101			errs := im.validator.Validate(ctx, validate.Seller{ID: seller.ID, TRN: seller.TRN}, id, g)
+   102			if len(errs) > 0 {
+   103				rejected++
+   104				if err := im.store.MarkRejected(ctx, records[i].ID, "portal", errs, nil,
+   105					"Failed portal validation: "+errs[0].Rule+" "+errs[0].Message); err != nil {
+   106					return store.Import{}, err
+   107				}
+   108				continue
+   109			}
+   110			if err := im.store.SetStatus(ctx, records[i].ID, store.StatusValidated, "Passed portal validation"); err != nil {
+   111				return store.Import{}, err
+   112			}
+   113			ready = append(ready, records[i].ID)
+   114		}
+   115	
+   116		elapsed := time.Since(start)
+   117		if err := im.store.FinishImport(ctx, id, store.ImportCompleted, "", elapsed); err != nil {
+   118			return store.Import{}, err
+   119		}
+   120		metrics.ImportsTotal.WithLabelValues("completed").Inc()
+   121		metrics.ImportDuration.Observe(elapsed.Seconds())
+   122		log.Info("import completed", "rows", len(wb.Rows), "invoices", len(groups),
+   123			"validated", len(ready), "rejected", rejected, "duration_ms", elapsed.Milliseconds())
+   124	
+   125		im.submitter.Enqueue(ready...)
+   126		return im.store.GetImport(ctx, id)
+
+=== DUPLICATE AND RETRY LOGIC ===
+   296	// ExistingStatus returns the status of a non-rejected invoice with the same number
+   297	// for the seller, uploaded in another import.
+   298	func (s *Store) ExistingStatus(ctx context.Context, sellerID int64, invoiceNumber, excludeImportID string) (string, bool, error) {
+   299		var status string
+   300		err := s.db.QueryRow(ctx, `SELECT status FROM invoices
+   301			WHERE seller_id = $1 AND invoice_number = $2 AND import_id <> $3 AND status <> $4
+   302			ORDER BY created_at LIMIT 1`, sellerID, invoiceNumber, excludeImportID, StatusRejected).Scan(&status)
+   303		if errors.Is(err, pgx.ErrNoRows) {
+   304			return "", false, nil
+   305		}
+   306		return status, err == nil, err
+   367	// Retryable returns invoices of an import that may be submitted again.
+   368	func (s *Store) Retryable(ctx context.Context, importID string) ([]string, error) {
+   369		rows, err := s.db.Query(ctx, `SELECT id::text FROM invoices WHERE import_id = $1 AND status IN ($2, $3) ORDER BY created_at`,
+   370			importID, StatusValidated, StatusFailed)
+   371		if err != nil {
+   372			return nil, err
+   373		}
+   374		return pgx.CollectRows(rows, pgx.RowTo[string])

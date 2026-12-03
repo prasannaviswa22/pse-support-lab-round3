@@ -1,0 +1,29 @@
+=== DATE PARSER IMPLEMENTATION ===
+   165	}
+   166	
+   167	var isoDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+   168	
+   169	// ParseDate accepts ISO dates (YYYY-MM-DD) and Excel date cells (serial numbers)
+   170	// and returns the date as YYYY-MM-DD.
+   171	func ParseDate(v string) (string, bool) {
+   172		if isoDate.MatchString(v) {
+   173			if _, err := time.Parse("2006-01-02", v); err == nil {
+   174				return v, true
+   175			}
+   176			return "", false
+   177		}
+   178		if serial, err := strconv.ParseFloat(v, 64); err == nil && serial > 0 && serial < 2958466 {
+   179			t, err := excelize.ExcelDateToTime(serial, false)
+   180			if err != nil {
+   181				return "", false
+   182			}
+   183			return t.Format("2006-01-02"), true
+   184		}
+   185		return "", false
+   186	}
+   187	
+   188	// ParseNumber parses a numeric cell value.
+   189	func ParseNumber(v string) (float64, bool) {
+   190		f, err := strconv.ParseFloat(strings.ReplaceAll(v, ",", ""), 64)
+   191		return f, err == nil
+   192	}
